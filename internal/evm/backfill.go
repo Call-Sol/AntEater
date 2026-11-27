@@ -2,6 +2,7 @@ package evm
 
 import (
 	"context"
+	"fmt"
 	"math/big"
 	"strings"
 	"whale/internal/applog"
@@ -163,11 +164,15 @@ func backfillAlchemy(ctx context.Context, chain config.Chain, db *store.DB, stat
 			seen[h] = struct{}{}
 			hashes = append(hashes, t.Hash)
 		}
-		meta := loadTxMeta(ctx, rpc, hashes)
+		meta, err := loadTxMeta(ctx, rpc, hashes)
+		if err != nil {
+			return err
+		}
+		usedLogs := map[string][]bool{}
 		var deposits []domain.Deposit
 		for _, t := range result.Transfers {
 			info, ok := meta[strings.ToLower(t.Hash)]
-			if !ok {
+			if !ok || info.reverted {
 				continue
 			}
 			blockNum, err := jsonrpc.HexToUint64(t.BlockNum)
@@ -208,12 +213,18 @@ func backfillAlchemy(ctx context.Context, chain config.Chain, db *store.DB, stat
 				if err != nil || n.Sign() == 0 {
 					continue
 				}
-				logIndex := info.logIndexByToken[token]
-				if logIndex == 0 {
-					logIndex = fallbackLogIndex(t.UniqueID)
+				hashKey := strings.ToLower(t.Hash)
+				used := usedLogs[hashKey]
+				if used == nil {
+					used = make([]bool, len(info.logs))
+					usedLogs[hashKey] = used
+				}
+				logIndex, ok := takeERC20Log(info.logs, used, token, strings.ToLower(t.From), strings.ToLower(t.To), n.String())
+				if !ok {
+					return fmt.Errorf("no receipt log for %s token %s amount %s", t.Hash, token, n.String())
 				}
 				deposits = append(deposits, domain.Deposit{
-					Chain: chain.ID, TxHash: strings.ToLower(t.Hash), LogIndex: logIndex,
+					Chain: chain.ID, TxHash: hashKey, LogIndex: logIndex,
 					From: strings.ToLower(t.From), To: strings.ToLower(t.To),
 					Asset: token, AmountRaw: n.String(),
 					BlockNumber: blockNum, BlockHash: info.blockHash,
@@ -230,52 +241,77 @@ func backfillAlchemy(ctx context.Context, chain config.Chain, db *store.DB, stat
 	}
 }
 
-type txMeta struct {
-	blockHash       string
-	logIndexByToken map[string]int
+type erc20Log struct {
+	token    string
+	from     string
+	to       string
+	amount   string
+	logIndex int
 }
 
-func loadTxMeta(ctx context.Context, rpc *jsonrpc.Client, hashes []string) map[string]txMeta {
+type txMeta struct {
+	blockHash string
+	logs      []erc20Log
+	reverted  bool
+}
+
+func loadTxMeta(ctx context.Context, rpc *jsonrpc.Client, hashes []string) (map[string]txMeta, error) {
 	out := map[string]txMeta{}
 	for _, hash := range hashes {
 		var r rpcReceipt
 		if err := rpc.Call(ctx, "eth_getTransactionReceipt", []any{hash}, &r); err != nil {
-			continue
+			return nil, fmt.Errorf("receipt %s: %w", hash, err)
 		}
+		if r.TransactionHash == "" {
+			return nil, fmt.Errorf("receipt missing for %s", hash)
+		}
+		key := strings.ToLower(hash)
 		if !ReceiptSuccess(r.Status) {
+			out[key] = txMeta{reverted: true}
 			continue
 		}
-		byToken := map[string]int{}
+		var logs []erc20Log
 		for _, lg := range r.Logs {
 			if len(lg.Topics) != 3 || strings.ToLower(lg.Topics[0]) != TransferTopic {
 				continue
 			}
-			idx, _ := jsonrpc.HexToUint64(lg.LogIndex)
-			byToken[strings.ToLower(lg.Address)] = int(idx)
+			idx, err := jsonrpc.HexToUint64(lg.LogIndex)
+			if err != nil {
+				return nil, fmt.Errorf("log index %s: %w", hash, err)
+			}
+			amount, err := jsonrpc.HexToBig(lg.Data)
+			if err != nil {
+				return nil, fmt.Errorf("log amount %s: %w", hash, err)
+			}
+			logs = append(logs, erc20Log{
+				token:    strings.ToLower(lg.Address),
+				from:     TopicToAddress(lg.Topics[1]),
+				to:       TopicToAddress(lg.Topics[2]),
+				amount:   amount.String(),
+				logIndex: int(idx),
+			})
 		}
-		out[strings.ToLower(hash)] = txMeta{blockHash: strings.ToLower(r.BlockHash), logIndexByToken: byToken}
+		out[key] = txMeta{blockHash: strings.ToLower(r.BlockHash), logs: logs}
 	}
-	return out
+	return out, nil
+}
+
+func takeERC20Log(logs []erc20Log, used []bool, token, from, to, amount string) (int, bool) {
+	for i := range logs {
+		if used[i] {
+			continue
+		}
+		lg := logs[i]
+		if lg.token == token && lg.from == from && lg.to == to && lg.amount == amount {
+			used[i] = true
+			return lg.logIndex, true
+		}
+	}
+	return 0, false
 }
 
 func ethToWei(v float64) string {
 	n := new(big.Float).Mul(big.NewFloat(v), new(big.Float).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)))
 	i, _ := n.Int(nil)
 	return i.String()
-}
-
-func fallbackLogIndex(uniqueID string) int {
-	if uniqueID == "" {
-		return 0
-	}
-	parts := strings.Split(uniqueID, ":")
-	last := parts[len(parts)-1]
-	var n int
-	for _, c := range last {
-		if c < '0' || c > '9' {
-			return 0
-		}
-		n = n*10 + int(c-'0')
-	}
-	return n
 }

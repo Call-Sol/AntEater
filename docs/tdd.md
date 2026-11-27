@@ -130,7 +130,7 @@ Internal ETH (contract `CALL` value with no top-level `tx.to`) is out of scope.
 
 Lookback: `LOOKBACK_BLOCKS` (default 2000).
 
-- **Alchemy RPC host**: `alchemy_getAssetTransfers` with `category: ["external","erc20"]`, then receipts for block hash and ERC-20 log index
+- **Alchemy RPC host**: `alchemy_getAssetTransfers` with `category: ["external","erc20"]`, then receipts. Each ERC-20 transfer is matched to its own log by token, from, to, and amount, including log index 0. A transfer with no matching log fails the backfill.
 - **Other RPC**: `eth_getLogs` over the full lookback (chunked 2000 blocks) for ERC-20; native scan limited to the last **80** blocks
 
 Jobs are recorded in `backfill_jobs` (`pending` → `running` → `done` \| `failed`). The in-process queue is size 64; overflow is logged and the job is dropped.
@@ -142,9 +142,9 @@ Jobs are recorded in `backfill_jobs` (`pending` → `running` → `done` \| `fai
 For each watched Solana wallet:
 
 - No cursor: `getSignaturesForAddress` with `LOOKBACK_SIGNATURES`
-- With cursor: paginate newer signatures (`until` = last processed sig, cap 500)
-- Fetch `getTransaction` (`jsonParsed`), skip failed txs
-- Decode deposits, ingest, store newest signature on `wallets.backfill_cursor`
+- With cursor: paginate newer signatures (`until` = last processed sig) until a short page. If the page limit is hit before the cursor, return an error and leave the cursor unchanged
+- Fetch `getTransaction` (`jsonParsed`). Failed transactions are skipped. A missing transaction or RPC error stops the scan and saves the cursor at the last signature that was fully read
+- Decode deposits, ingest, store that signature on `wallets.backfill_cursor`
 
 ### Decode
 

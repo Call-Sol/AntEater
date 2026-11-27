@@ -79,51 +79,66 @@ func syncWallet(ctx context.Context, chain config.Chain, db *store.DB, state *wa
 
 	watchedSet := state.WalletsOn(chain.ID)
 	mints := state.SPLMints(chain.ID)
+	var processed string
 	for i := len(sigs) - 1; i >= 0; i-- {
 		view, err := client.parsedTx(ctx, sigs[i].Signature)
-		if err != nil || view == nil {
-			continue
+		if err != nil {
+			if processed != "" {
+				_ = db.SetWalletCursor(ctx, chain.ID, address, processed)
+			}
+			return err
 		}
-		deposits := DepositsFromTx(chain.ID, *view, watchedSet, mints)
-		if len(deposits) > 0 {
-			if _, err := db.Ingest(ctx, deposits); err != nil {
-				return err
+		if view != nil {
+			deposits := DepositsFromTx(chain.ID, *view, watchedSet, mints)
+			if len(deposits) > 0 {
+				if _, err := db.Ingest(ctx, deposits); err != nil {
+					if processed != "" {
+						_ = db.SetWalletCursor(ctx, chain.ID, address, processed)
+					}
+					return err
+				}
 			}
 		}
+		processed = sigs[i].Signature
 	}
-	newest := sigs[0].Signature
+	if processed == "" {
+		return nil
+	}
 	current, _ := db.GetWallet(ctx, chain.ID, address)
-	if err := db.SetWalletCursor(ctx, chain.ID, address, newest); err != nil {
+	if err := db.SetWalletCursor(ctx, chain.ID, address, processed); err != nil {
 		return err
 	}
-	if current == nil || current.BackfillCursor == nil || *current.BackfillCursor != newest {
-		applog.Info("solana.cursor", "address", address, "signature", newest, "scanned", len(sigs))
+	if current == nil || current.BackfillCursor == nil || *current.BackfillCursor != processed {
+		applog.Info("solana.cursor", "address", address, "signature", processed, "scanned", len(sigs))
 	}
 	return nil
 }
 
-func signaturesSince(ctx context.Context, client *Client, address, cursor string) ([]signatureInfo, error) {
+const signaturePageLimit = 100
+const maxSignaturePages = 50
+
+type signatureSource interface {
+	getSignatures(ctx context.Context, address string, limit int, before, until string) ([]signatureInfo, error)
+}
+
+func signaturesSince(ctx context.Context, client signatureSource, address, cursor string) ([]signatureInfo, error) {
 	var all []signatureInfo
 	var before string
-	const capN = 500
-	for len(all) < capN {
-		batch, err := client.getSignatures(ctx, address, 100, before, cursor)
+	for page := 0; page < maxSignaturePages; page++ {
+		batch, err := client.getSignatures(ctx, address, signaturePageLimit, before, cursor)
 		if err != nil {
 			return nil, err
 		}
 		if len(batch) == 0 {
-			break
+			return all, nil
 		}
 		all = append(all, batch...)
 		before = batch[len(batch)-1].Signature
-		if len(batch) < 100 {
-			break
+		if len(batch) < signaturePageLimit {
+			return all, nil
 		}
 	}
-	if len(all) >= capN {
-		applog.Warn("solana.signature.gap", "address", address, "fetched", len(all))
-	}
-	return all, nil
+	return nil, fmt.Errorf("solana signature page limit reached for %s", address)
 }
 
 func (c *Client) getSignatures(ctx context.Context, address string, limit int, before, until string) ([]signatureInfo, error) {
@@ -173,7 +188,10 @@ func (c *Client) parsedTx(ctx context.Context, signature string) (*TxView, error
 	if err := c.RPC.Call(ctx, "getTransaction", []any{signature, opts}, &raw); err != nil {
 		return nil, err
 	}
-	if raw == nil || raw.Meta == nil || len(raw.Meta.Err) > 0 && string(raw.Meta.Err) != "null" {
+	if raw == nil || raw.Meta == nil {
+		return nil, fmt.Errorf("transaction %s unavailable", signature)
+	}
+	if len(raw.Meta.Err) > 0 && string(raw.Meta.Err) != "null" {
 		return nil, nil
 	}
 	keys, err := parseAccountKeys(raw.Transaction.Message.AccountKeys)
