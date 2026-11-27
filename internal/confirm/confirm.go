@@ -1,0 +1,183 @@
+package confirm
+
+import (
+	"context"
+	"strings"
+	"time"
+	"whale/internal/applog"
+
+	"whale/internal/config"
+	"whale/internal/domain"
+	"whale/internal/evm"
+	"whale/internal/notify"
+	"whale/internal/solana"
+	"whale/internal/store"
+)
+
+func DecideStatus(status domain.Status, head, blockNumber uint64, storedHash string, chainHash *string, confirmations, finalized int) domain.Status {
+	// A missing hash means the lookup failed. Keep the current status until a real block is returned.
+	if chainHash == nil || *chainHash == "" {
+		return status
+	}
+	if !strings.EqualFold(*chainHash, storedHash) {
+		return domain.StatusReorged
+	}
+	depth := uint64(0)
+	if head >= blockNumber {
+		depth = head - blockNumber
+	}
+	next := domain.StatusSeen
+	if depth >= uint64(finalized) {
+		next = domain.StatusFinalized
+	} else if depth >= uint64(confirmations) {
+		next = domain.StatusConfirmed
+	}
+	if next.Rank() < status.Rank() && status != domain.StatusReorged {
+		return status
+	}
+	return next
+}
+
+func DecideSolanaStatus(status domain.Status, storedSlot uint64, sig *solana.SigStatus) domain.Status {
+	// A null signature status is "not found yet" as well as "dropped". Do not reorg without a slot.
+	if sig == nil {
+		return status
+	}
+	if sig.Slot != nil && *sig.Slot != storedSlot {
+		return domain.StatusReorged
+	}
+	if sig.ConfirmationStatus == nil {
+		return status
+	}
+	next := domain.StatusSeen
+	switch *sig.ConfirmationStatus {
+	case "finalized":
+		next = domain.StatusFinalized
+	case "confirmed":
+		next = domain.StatusConfirmed
+	}
+	if next.Rank() < status.Rank() && status != domain.StatusReorged {
+		return status
+	}
+	return next
+}
+
+func ShouldCredit(previous, next domain.Status, creditOn config.CreditOn) bool {
+	if previous == domain.StatusReorged {
+		return false
+	}
+	if next != domain.Status(creditOn) && next != domain.StatusFinalized {
+		return false
+	}
+	if creditOn == config.CreditOnConfirmed {
+		return previous == domain.StatusSeen
+	}
+	return previous == domain.StatusSeen || previous == domain.StatusConfirmed
+}
+
+func Run(ctx context.Context, cfg *config.Config, db *store.DB, poll time.Duration) {
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		for _, chain := range cfg.Enabled() {
+			var err error
+			if chain.Family == config.FamilyEVM {
+				err = confirmEVM(ctx, cfg, db, chain)
+			} else {
+				err = confirmSolana(ctx, cfg, db, chain)
+			}
+			if err != nil {
+				applog.Error("confirm.error", "chain", chain.ID, "error", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func confirmEVM(ctx context.Context, cfg *config.Config, db *store.DB, chain config.Chain) error {
+	client := evm.NewClient(chain.RPCURL)
+	head, err := client.BlockNumber(ctx)
+	if err != nil {
+		return err
+	}
+	open, err := db.ListOpenDeposits(ctx, chain.ID)
+	if err != nil || len(open) == 0 {
+		return err
+	}
+	hashCache := map[int64]*string{}
+	unavailable := map[int64]struct{}{}
+	for _, row := range open {
+		if _, skip := unavailable[row.BlockNumber]; skip {
+			continue
+		}
+		if _, ok := hashCache[row.BlockNumber]; !ok {
+			block, err := client.GetBlock(ctx, uint64(row.BlockNumber), false)
+			if err != nil {
+				unavailable[row.BlockNumber] = struct{}{}
+				applog.Warn("confirm.block.unavailable", "chain", chain.ID, "block", row.BlockNumber, "error", err)
+				continue
+			}
+			h := block.Hash
+			hashCache[row.BlockNumber] = &h
+		}
+		next := DecideStatus(row.Status, head, uint64(row.BlockNumber), row.BlockHash, hashCache[row.BlockNumber], chain.Confirmations, chain.FinalizedConfirmations)
+		if err := applyStatus(ctx, cfg, db, row, next); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func confirmSolana(ctx context.Context, cfg *config.Config, db *store.DB, chain config.Chain) error {
+	if chain.RPCURL == "" {
+		return nil
+	}
+	client := solana.NewClient(chain.RPCURL)
+	open, err := db.ListOpenDeposits(ctx, chain.ID)
+	if err != nil || len(open) == 0 {
+		return err
+	}
+	sigs := make([]string, len(open))
+	for i, row := range open {
+		sigs[i] = row.TxHash
+	}
+	statuses, err := client.SignatureStatuses(ctx, sigs)
+	if err != nil {
+		return err
+	}
+	for i, row := range open {
+		var st *solana.SigStatus
+		if i < len(statuses) {
+			st = statuses[i]
+		}
+		next := DecideSolanaStatus(row.Status, uint64(row.BlockNumber), st)
+		if err := applyStatus(ctx, cfg, db, row, next); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyStatus(ctx context.Context, cfg *config.Config, db *store.DB, row domain.DepositRow, next domain.Status) error {
+	if next == row.Status {
+		return nil
+	}
+	credit := ShouldCredit(row.Status, next, cfg.CreditOn)
+	wasCredited := row.CreditedAt != nil
+	updated, err := db.UpdateDepositStatus(ctx, row.ID, next, credit)
+	if err != nil || updated == nil {
+		return err
+	}
+	applog.Info("deposit.status", "id", row.ID, "chain", row.Chain, "from", row.Status, "to", next, "credited", credit)
+	if credit {
+		notify.Deposit(ctx, cfg.CreditWebhookURL, "deposit.credited", *updated)
+	}
+	if next == domain.StatusReorged && wasCredited {
+		notify.Deposit(ctx, cfg.CreditWebhookURL, "deposit.reorged", *updated)
+	}
+	return nil
+}
