@@ -87,33 +87,30 @@ func TestIgnoresSpamMint(t *testing.T) {
 	}
 }
 
-func TestHeliusIdempotencyMatchesPoller(t *testing.T) {
-	tx := HeliusTx{
-		Signature: "sameSig",
-		Slot:      100,
-		NativeTransfers: []HeliusNativeTransfer{
-			{FromUserAccount: sender, ToUserAccount: watchedWallet, Amount: 123},
-		},
-		TokenTransfers: []HeliusTokenTransfer{
-			{
-				FromUserAccount: sender,
-				ToUserAccount:   watchedWallet,
-				Mint:            usdc,
-				RawTokenAmount:  &RawTokenAmount{TokenAmount: "9", Decimals: 6},
-			},
+func TestCreditForMatchesPoller(t *testing.T) {
+	tx := TxView{
+		Signature:    "sameSig",
+		Slot:         100,
+		AccountKeys:  []string{sender, watchedWallet},
+		PreBalances:  []uint64{2_000_000_000, 0},
+		PostBalances: []uint64{999_995_000, 1_000_000_000},
+		Fee:          5000,
+		PostTokenBalances: []TokenBalance{
+			{AccountIndex: 1, Mint: usdc, Owner: watchedWallet, Amount: "9"},
 		},
 	}
-	ds := DepositsFromHeliusTx("solana", tx, map[string]struct{}{watchedWallet: {}}, map[string]struct{}{usdc: {}})
-	if len(ds) != 2 {
-		t.Fatalf("want 2 got %d", len(ds))
+	native := CreditFor("solana", tx, watchedWallet, "native")
+	spl := CreditFor("solana", tx, watchedWallet, usdc)
+	if native == nil || spl == nil {
+		t.Fatalf("native %+v spl %+v", native, spl)
 	}
-	want := map[int]struct{}{
-		logindex.StableLogIndex("native", watchedWallet):    {},
-		logindex.StableLogIndex("spl", watchedWallet, usdc): {},
+	if native.AmountRaw != "1000000000" || native.LogIndex != logindex.StableLogIndex("native", watchedWallet) {
+		t.Fatalf("native %+v", native)
 	}
-	for _, d := range ds {
-		if _, ok := want[d.LogIndex]; !ok {
-			t.Fatalf("unexpected log index %d", d.LogIndex)
-		}
+	if spl.AmountRaw != "9" || spl.LogIndex != logindex.StableLogIndex("spl", watchedWallet, usdc) {
+		t.Fatalf("spl %+v", spl)
+	}
+	if CreditFor("solana", tx, watchedWallet, "SpamMint11111111111111111111111111111111") != nil {
+		t.Fatal("unexpected spam credit")
 	}
 }

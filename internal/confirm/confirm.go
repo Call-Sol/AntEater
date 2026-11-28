@@ -62,6 +62,19 @@ func DecideSolanaStatus(status domain.Status, storedSlot uint64, sig *solana.Sig
 	return next
 }
 
+// solanaAmountGate checks a stored deposit against the credit read from getTransaction.
+// A nil credit means the loaded transaction has no such transfer.
+// A different amount is returned so the caller can store it and skip promotion this tick.
+func solanaAmountGate(row domain.DepositRow, credit *domain.Deposit) (corrected *domain.Deposit, reorg bool) {
+	if credit == nil || credit.To != row.ToAddress || credit.Asset != row.Asset {
+		return nil, true
+	}
+	if credit.AmountRaw != row.AmountRaw {
+		return credit, false
+	}
+	return nil, false
+}
+
 func ShouldCredit(previous, next domain.Status, creditOn config.CreditOn) bool {
 	if previous == domain.StatusReorged {
 		return false
@@ -149,7 +162,40 @@ func confirmSolana(ctx context.Context, cfg *config.Config, db *store.DB, chain 
 	if err != nil {
 		return err
 	}
+	type fetchedTx struct {
+		view *solana.TxView
+		err  error
+	}
+	txBySig := map[string]fetchedTx{}
 	for i, row := range open {
+		fetched, ok := txBySig[row.TxHash]
+		if !ok {
+			view, err := client.Transaction(ctx, row.TxHash)
+			fetched = fetchedTx{view: view, err: err}
+			txBySig[row.TxHash] = fetched
+		}
+		if fetched.err != nil {
+			applog.Warn("confirm.solana.tx", "signature", row.TxHash, "error", fetched.err)
+			continue
+		}
+		var credit *domain.Deposit
+		if fetched.view != nil {
+			credit = solana.CreditFor(chain.ID, *fetched.view, row.ToAddress, row.Asset)
+		}
+		corrected, reorg := solanaAmountGate(row, credit)
+		if reorg {
+			if err := applyStatus(ctx, cfg, db, row, domain.StatusReorged); err != nil {
+				return err
+			}
+			continue
+		}
+		if corrected != nil {
+			if _, _, err := db.UpsertDeposit(ctx, *corrected); err != nil {
+				return err
+			}
+			applog.Info("confirm.solana.amount", "id", row.ID, "signature", row.TxHash, "stored", row.AmountRaw, "amount", corrected.AmountRaw)
+			continue
+		}
 		var st *solana.SigStatus
 		if i < len(statuses) {
 			st = statuses[i]

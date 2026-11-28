@@ -1,133 +1,69 @@
 package solana
 
 import (
-	"math/big"
-	"regexp"
-	"strconv"
+	"context"
+	"encoding/json"
 
-	"whale/internal/config"
 	"whale/internal/domain"
-	"whale/internal/logindex"
 )
 
-type HeliusNativeTransfer struct {
-	FromUserAccount string  `json:"fromUserAccount"`
-	ToUserAccount   string  `json:"toUserAccount"`
-	Amount          float64 `json:"amount"`
+type heliusNotice struct {
+	Signature string `json:"signature"`
 }
 
-type RawTokenAmount struct {
-	TokenAmount string `json:"tokenAmount"`
-	Decimals    int    `json:"decimals"`
+// HeliusSignatures reads signatures from a Helius webhook body.
+// Transfer amounts in the payload are ignored.
+func HeliusSignatures(raw json.RawMessage) []string {
+	var arr []heliusNotice
+	if err := json.Unmarshal(raw, &arr); err == nil {
+		return noticeSignatures(arr)
+	}
+	var obj struct {
+		Events []heliusNotice `json:"events"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil && len(obj.Events) > 0 {
+		return noticeSignatures(obj.Events)
+	}
+	var one heliusNotice
+	if err := json.Unmarshal(raw, &one); err == nil && one.Signature != "" {
+		return []string{one.Signature}
+	}
+	return nil
 }
 
-type HeliusTokenTransfer struct {
-	FromUserAccount string          `json:"fromUserAccount"`
-	ToUserAccount   string          `json:"toUserAccount"`
-	Mint            string          `json:"mint"`
-	RawTokenAmount  *RawTokenAmount `json:"rawTokenAmount"`
+func noticeSignatures(notices []heliusNotice) []string {
+	var out []string
+	for _, n := range notices {
+		if n.Signature != "" {
+			out = append(out, n.Signature)
+		}
+	}
+	return out
 }
 
-type HeliusTx struct {
-	Signature       string                 `json:"signature"`
-	Slot            uint64                 `json:"slot"`
-	NativeTransfers []HeliusNativeTransfer `json:"nativeTransfers"`
-	TokenTransfers  []HeliusTokenTransfer  `json:"tokenTransfers"`
-}
-
-var digits = regexp.MustCompile(`^\d+$`)
-
-func DepositsFromHeliusTx(chain string, tx HeliusTx, watched, mints map[string]struct{}) []domain.Deposit {
-	if tx.Signature == "" {
-		return nil
+// DepositsForSignatures loads each signature with getTransaction and decodes
+// deposits from chain balances. A missing transaction or RPC error fails the
+// whole call so the caller can leave stored rows unchanged. A failed
+// transaction contributes no deposits.
+func DepositsForSignatures(ctx context.Context, client *Client, chain string, signatures []string, watched, mints map[string]struct{}) ([]domain.Deposit, error) {
+	seen := map[string]struct{}{}
+	var out []domain.Deposit
+	for _, sig := range signatures {
+		if sig == "" {
+			continue
+		}
+		if _, ok := seen[sig]; ok {
+			continue
+		}
+		seen[sig] = struct{}{}
+		view, err := client.Transaction(ctx, sig)
+		if err != nil {
+			return nil, err
+		}
+		if view == nil {
+			continue
+		}
+		out = append(out, DepositsFromTx(chain, *view, watched, mints)...)
 	}
-	blockHash := "slot:" + strconv.FormatUint(tx.Slot, 10)
-	var deposits []domain.Deposit
-
-	nativeByTo := map[string]struct {
-		from   string
-		amount float64
-	}{}
-	for _, t := range tx.NativeTransfers {
-		if t.ToUserAccount == "" {
-			continue
-		}
-		if _, ok := watched[t.ToUserAccount]; !ok {
-			continue
-		}
-		if t.Amount <= 0 {
-			continue
-		}
-		prev := nativeByTo[t.ToUserAccount]
-		from := t.FromUserAccount
-		if from == "" {
-			from = prev.from
-		}
-		nativeByTo[t.ToUserAccount] = struct {
-			from   string
-			amount float64
-		}{from: from, amount: prev.amount + t.Amount}
-	}
-	for to, credit := range nativeByTo {
-		deposits = append(deposits, domain.Deposit{
-			Chain:       chain,
-			TxHash:      tx.Signature,
-			LogIndex:    logindex.StableLogIndex("native", to),
-			From:        credit.from,
-			To:          to,
-			Asset:       config.NativeAsset,
-			AmountRaw:   strconv.FormatInt(int64(credit.amount), 10),
-			BlockNumber: tx.Slot,
-			BlockHash:   blockHash,
-		})
-	}
-
-	type tok struct {
-		from, mint, to string
-		amount         *big.Int
-	}
-	tokenByKey := map[string]tok{}
-	for _, t := range tx.TokenTransfers {
-		if t.ToUserAccount == "" || t.Mint == "" {
-			continue
-		}
-		if _, ok := watched[t.ToUserAccount]; !ok {
-			continue
-		}
-		if _, ok := mints[t.Mint]; !ok {
-			continue
-		}
-		if t.RawTokenAmount == nil || !digits.MatchString(t.RawTokenAmount.TokenAmount) {
-			continue
-		}
-		n := new(big.Int)
-		n.SetString(t.RawTokenAmount.TokenAmount, 10)
-		if n.Sign() <= 0 {
-			continue
-		}
-		key := t.ToUserAccount + "|" + t.Mint
-		prev, ok := tokenByKey[key]
-		from := t.FromUserAccount
-		if from == "" && ok {
-			from = prev.from
-		}
-		if ok {
-			n.Add(n, prev.amount)
-		}
-		tokenByKey[key] = tok{from: from, mint: t.Mint, to: t.ToUserAccount, amount: n}
-	}
-	for _, credit := range tokenByKey {
-		deposits = append(deposits, domain.Deposit{
-			Chain:       chain,
-			TxHash:      tx.Signature,
-			LogIndex:    logindex.StableLogIndex("spl", credit.to, credit.mint),
-			From:        credit.from,
-			To:          credit.to,
-			Asset:       credit.mint,
-			AmountRaw:   credit.amount.String(),
-			BlockNumber: tx.Slot,
-			BlockHash:   blockHash,
-		})
-	}
-	return deposits
+	return out, nil
 }

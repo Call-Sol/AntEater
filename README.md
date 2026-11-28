@@ -62,6 +62,7 @@ Copy [.env.example](.env.example). Adapters start only for chains that have an R
 | `POLL_INTERVAL_MS` | `2000` | Head / confirmation poll interval |
 | `ETHEREUM_RPC_URL` / `BASE_RPC_URL` | unset | EVM JSON-RPC (Alchemy URLs unlock native historical backfill) |
 | `SOLANA_RPC_URL` | unset | Solana JSON-RPC (Helius HTTP URL works) |
+| `HELIUS_WEBHOOK_SECRET` | unset | `Authorization` value required by `POST /webhooks/helius`. Empty rejects every webhook |
 | `ETHEREUM_CONFIRMATIONS` | `12` | Depth for `confirmed` on Ethereum |
 | `ETHEREUM_FINALIZED_CONFIRMATIONS` | `32` | Depth for `finalized` on Ethereum |
 | `BASE_CONFIRMATIONS` | `6` | Depth for `confirmed` on Base |
@@ -81,7 +82,7 @@ Copy [.env.example](.env.example). Adapters start only for chains that have an R
 | `POST` | `/tokens` | Add or update a whitelisted token |
 | `GET` | `/deposits?chain=&address=&status=&limit=` | List deposits (`limit` max 500) |
 | `GET` | `/backfills` | Recent backfill jobs |
-| `POST` | `/webhooks/helius` | Ingest Helius enhanced transactions |
+| `POST` | `/webhooks/helius` | Solana signature notification. Amounts come from `getTransaction`. Requires `Authorization` |
 
 `POST /wallets` body:
 

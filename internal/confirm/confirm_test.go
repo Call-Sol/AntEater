@@ -57,6 +57,26 @@ func TestDecideSolanaStatus(t *testing.T) {
 	}
 }
 
+func TestSolanaAmountGate(t *testing.T) {
+	row := domain.DepositRow{ToAddress: "wallet", Asset: "native", AmountRaw: "10"}
+	match := domain.Deposit{To: "wallet", Asset: "native", AmountRaw: "10"}
+	if corrected, reorg := solanaAmountGate(row, &match); corrected != nil || reorg {
+		t.Fatalf("match corrected=%v reorg=%v", corrected, reorg)
+	}
+	other := domain.Deposit{To: "wallet", Asset: "native", AmountRaw: "99"}
+	corrected, reorg := solanaAmountGate(row, &other)
+	if reorg || corrected == nil || corrected.AmountRaw != "99" {
+		t.Fatalf("mismatch corrected=%v reorg=%v", corrected, reorg)
+	}
+	if corrected, reorg := solanaAmountGate(row, nil); corrected != nil || !reorg {
+		t.Fatal("missing credit should reorg")
+	}
+	wrongAsset := domain.Deposit{To: "wallet", Asset: "mint", AmountRaw: "10"}
+	if _, reorg := solanaAmountGate(row, &wrongAsset); !reorg {
+		t.Fatal("asset mismatch should reorg")
+	}
+}
+
 func TestShouldCredit(t *testing.T) {
 	if !ShouldCredit(domain.StatusSeen, domain.StatusConfirmed, config.CreditOnConfirmed) {
 		t.Fatal("expected credit")

@@ -33,6 +33,27 @@ func DepositsFromTx(chain string, tx TxView, watched, mints map[string]struct{})
 	return out
 }
 
+// CreditFor returns the chain balance delta for one recipient and asset.
+// The watched set is not consulted: confirmation uses this to check a stored row.
+func CreditFor(chain string, tx TxView, to, asset string) *domain.Deposit {
+	if to == "" || asset == "" {
+		return nil
+	}
+	watched := map[string]struct{}{to: {}}
+	var found []domain.Deposit
+	if asset == config.NativeAsset {
+		found = nativeCredits(chain, tx, watched)
+	} else {
+		found = splCredits(chain, tx, watched, map[string]struct{}{asset: {}})
+	}
+	for i := range found {
+		if found[i].To == to && found[i].Asset == asset {
+			return &found[i]
+		}
+	}
+	return nil
+}
+
 func nativeCredits(chain string, tx TxView, watched map[string]struct{}) []domain.Deposit {
 	var out []domain.Deposit
 	for i, address := range tx.AccountKeys {

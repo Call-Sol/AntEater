@@ -36,15 +36,16 @@ type Chain struct {
 }
 
 type Config struct {
-	DatabaseURL        string
-	Port               int
-	CreditWebhookURL   string
-	CreditOn           CreditOn
-	LookbackBlocks     uint64
-	LookbackSignatures int
-	PollIntervalMs     int
-	HeliusAPIKey       string
-	Chains             map[string]Chain
+	DatabaseURL         string
+	Port                int
+	CreditWebhookURL    string
+	CreditOn            CreditOn
+	LookbackBlocks      uint64
+	LookbackSignatures  int
+	PollIntervalMs      int
+	HeliusAPIKey        string
+	HeliusWebhookSecret string
+	Chains              map[string]Chain
 }
 
 func Load() (*Config, error) {
@@ -56,14 +57,15 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		DatabaseURL:        envOr("DATABASE_URL", "postgres://whale:whale@localhost:5432/whale"),
-		Port:               envInt("PORT", 3000),
-		CreditWebhookURL:   os.Getenv("CREDIT_WEBHOOK_URL"),
-		CreditOn:           creditOn,
-		LookbackBlocks:     uint64(envInt("LOOKBACK_BLOCKS", 2000)),
-		LookbackSignatures: envInt("LOOKBACK_SIGNATURES", 50),
-		PollIntervalMs:     envInt("POLL_INTERVAL_MS", 2000),
-		HeliusAPIKey:       os.Getenv("HELIUS_API_KEY"),
+		DatabaseURL:         envOr("DATABASE_URL", "postgres://whale:whale@localhost:5432/whale"),
+		Port:                envInt("PORT", 3000),
+		CreditWebhookURL:    os.Getenv("CREDIT_WEBHOOK_URL"),
+		CreditOn:            creditOn,
+		LookbackBlocks:      uint64(envInt("LOOKBACK_BLOCKS", 2000)),
+		LookbackSignatures:  envInt("LOOKBACK_SIGNATURES", 50),
+		PollIntervalMs:      envInt("POLL_INTERVAL_MS", 2000),
+		HeliusAPIKey:        os.Getenv("HELIUS_API_KEY"),
+		HeliusWebhookSecret: os.Getenv("HELIUS_WEBHOOK_SECRET"),
 		Chains: map[string]Chain{
 			"ethereum": {
 				ID:                     "ethereum",

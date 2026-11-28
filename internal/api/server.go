@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -260,17 +261,29 @@ func (s *Server) listBackfills(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) helius(w http.ResponseWriter, r *http.Request) {
+	if !webhookAuthorized(r.Header.Get("Authorization"), s.cfg.HeliusWebhookSecret) {
+		writeErr(w, fmt.Errorf("unauthorized"), http.StatusUnauthorized)
+		return
+	}
 	var raw json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 		writeErr(w, err, 400)
 		return
 	}
-	txs := parseHeliusBody(raw)
-	watchedSet := s.watched.WalletsOn("solana")
-	mints := s.watched.SPLMints("solana")
-	var deposits []domain.Deposit
-	for _, tx := range txs {
-		deposits = append(deposits, solana.DepositsFromHeliusTx("solana", tx, watchedSet, mints)...)
+	sigs := solana.HeliusSignatures(raw)
+	if len(sigs) == 0 {
+		writeErr(w, fmt.Errorf("signature is required"), 400)
+		return
+	}
+	ch, err := s.cfg.Chain("solana")
+	if err != nil || ch.RPCURL == "" {
+		writeErr(w, fmt.Errorf("SOLANA_RPC_URL is not set"), http.StatusServiceUnavailable)
+		return
+	}
+	deposits, err := solana.DepositsForSignatures(r.Context(), solana.NewClient(ch.RPCURL), "solana", sigs, s.watched.WalletsOn("solana"), s.watched.SPLMints("solana"))
+	if err != nil {
+		writeErr(w, err, http.StatusBadGateway)
+		return
 	}
 	n, err := s.db.Ingest(r.Context(), deposits)
 	if err != nil {
@@ -281,22 +294,18 @@ func (s *Server) helius(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"inserted": n})
 }
 
-func parseHeliusBody(raw json.RawMessage) []solana.HeliusTx {
-	var arr []solana.HeliusTx
-	if err := json.Unmarshal(raw, &arr); err == nil {
-		return arr
+func webhookAuthorized(header, secret string) bool {
+	if secret == "" || header == "" {
+		return false
 	}
-	var obj struct {
-		Events []solana.HeliusTx `json:"events"`
+	if subtle.ConstantTimeCompare([]byte(header), []byte(secret)) == 1 {
+		return true
 	}
-	if err := json.Unmarshal(raw, &obj); err == nil && len(obj.Events) > 0 {
-		return obj.Events
+	const prefix = "Bearer "
+	if strings.HasPrefix(header, prefix) && subtle.ConstantTimeCompare([]byte(header[len(prefix):]), []byte(secret)) == 1 {
+		return true
 	}
-	var one solana.HeliusTx
-	if err := json.Unmarshal(raw, &one); err == nil {
-		return []solana.HeliusTx{one}
-	}
-	return nil
+	return false
 }
 
 func (s *Server) enqueue(chain, address string) {

@@ -182,6 +182,10 @@ type tokenBalJSON struct {
 	} `json:"uiTokenAmount"`
 }
 
+func (c *Client) Transaction(ctx context.Context, signature string) (*TxView, error) {
+	return c.parsedTx(ctx, signature)
+}
+
 func (c *Client) parsedTx(ctx context.Context, signature string) (*TxView, error) {
 	opts := map[string]any{"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0, "commitment": "confirmed"}
 	var raw *parsedTxJSON

@@ -98,7 +98,7 @@ Addresses: EVM stored lowercase; Solana base58 preserved (case-sensitive).
 
 ### Idempotency
 
-`INSERT ... ON CONFLICT (chain, tx_hash, log_index)` updates amounts and hashes. If the stored row was `reorged`, or the `block_hash` changed, status is reset to `seen` and `credited_at` is cleared so the confirmation worker can credit again.
+`INSERT ... ON CONFLICT (chain, tx_hash, log_index)` updates amounts and hashes. If the stored row was `reorged`, the `block_hash` changed, or `amount_raw` changed, status is reset to `seen` and `credited_at` is cleared so the confirmation worker can credit again.
 
 Helius ingest and the Solana poller use the same synthetic `log_index`, so the same native/SPL credit upserts to one row.
 
@@ -155,20 +155,22 @@ For each watched Solana wallet:
 
 ### Helius
 
-`POST /webhooks/helius` accepts a single enhanced tx, an array, or `{ "events": [...] }`. Native transfers are summed per recipient; SPL uses `rawTokenAmount.tokenAmount` only (UI floats are ignored). Same deposit schema and idempotency keys as the poller.
-
-Confirmation does **not** use EVM-style block-hash depth. It calls `getSignatureStatuses` (`searchTransactionHistory: true`):
-
-- missing signature or no `confirmationStatus` → leave the row unchanged (the lookup may be transient)
-- slot mismatch vs stored slot → `reorged`
-- EVM block fetch failure → leave the row unchanged. A returned hash that differs from `block_hash` → `reorged`
-- `confirmed` / `finalized` → matching status
+`POST /webhooks/helius` accepts a single transaction, an array, or `{ "events": [...] }`. Only `signature` is read. The handler loads `getTransaction` and decodes with the same balance rules as the poller. Transfer amounts in the webhook body are ignored. A missing transaction or RPC error returns 502 and writes nothing. The request must send `Authorization` equal to `HELIUS_WEBHOOK_SECRET` (a `Bearer ` prefix is accepted). An empty secret rejects every request.
 
 ## 7. Confirmation and crediting
 
 The confirmation worker polls every `POLL_INTERVAL_MS` and loads up to 1000 open rows (`seen` or `confirmed`) per chain.
 
-**EVM:** compare stored `block_hash` to `eth_getBlockByNumber(stored_number)`. Depth = `head − block_number`. Thresholds are per-chain (`ETHEREUM_CONFIRMATIONS`, `*_FINALIZED_CONFIRMATIONS`, etc.).
+**EVM:** compare stored `block_hash` to `eth_getBlockByNumber(stored_number)`. Depth = `head − block_number`. Thresholds are per-chain (`ETHEREUM_CONFIRMATIONS`, `*_FINALIZED_CONFIRMATIONS`, etc.). A block fetch failure leaves the row unchanged. A returned hash that differs from `block_hash` marks the row `reorged`.
+
+**Solana:** `getSignatureStatuses` (`searchTransactionHistory: true`) decides depth, and `getTransaction` must agree with the stored credit before a row is promoted.
+
+- `getTransaction` error → leave the row unchanged
+- loaded transaction with no credit for that recipient and asset, or a failed transaction → `reorged`
+- chain `amount_raw` differs → store the chain amount, reset to `seen`, clear `credited_at`, and do not promote on this tick
+- missing signature status or no `confirmationStatus` → leave the row unchanged
+- slot mismatch vs stored slot → `reorged`
+- `confirmed` / `finalized` → matching status, only after the amount matches
 
 **Credit webhook** (`CREDIT_ON`):
 
@@ -232,7 +234,7 @@ Row JSON uses snake_case field names from `domain.DepositRow` (`tx_hash`, `from_
 
 ### Helius
 
-`POST /webhooks/helius` → `{ "inserted": N }` (count of **new** rows, not parsed events).
+`POST /webhooks/helius` requires `Authorization` matching `HELIUS_WEBHOOK_SECRET`. Body is one object, an array, or `{ "events": [...] }` with a `signature`. Response `{ "inserted": N }` is the count of **new** rows after `getTransaction` decode. `401` unauthorized, `400` no signature, `502` RPC failure, `503` when `SOLANA_RPC_URL` is unset.
 
 ## 9. Database
 

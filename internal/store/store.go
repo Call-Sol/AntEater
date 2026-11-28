@@ -158,11 +158,13 @@ func (db *DB) UpsertDeposit(ctx context.Context, d domain.Deposit) (domain.Depos
 			status = CASE
 				WHEN deposits.status = 'reorged' THEN 'seen'
 				WHEN deposits.block_hash IS DISTINCT FROM EXCLUDED.block_hash THEN 'seen'
+				WHEN deposits.amount_raw IS DISTINCT FROM EXCLUDED.amount_raw THEN 'seen'
 				ELSE deposits.status
 			END,
 			credited_at = CASE
 				WHEN deposits.status = 'reorged' THEN NULL
 				WHEN deposits.block_hash IS DISTINCT FROM EXCLUDED.block_hash THEN NULL
+				WHEN deposits.amount_raw IS DISTINCT FROM EXCLUDED.amount_raw THEN NULL
 				ELSE deposits.credited_at
 			END,
 			updated_at = now()
