@@ -240,11 +240,10 @@ func (db *DB) ListOpenDeposits(ctx context.Context, chain string) ([]domain.Depo
 	return scanDeposits(rows)
 }
 
-func (db *DB) UpdateDepositStatus(ctx context.Context, id string, status domain.Status, credited bool) (*domain.DepositRow, error) {
+func (db *DB) UpdateDepositStatus(ctx context.Context, id string, status domain.Status) (*domain.DepositRow, error) {
 	row := db.Pool.QueryRow(ctx, `UPDATE deposits SET
 		status = $2,
 		credited_at = CASE
-			WHEN $3 THEN COALESCE(credited_at, now())
 			WHEN $2 = 'reorged' THEN NULL
 			ELSE credited_at
 		END,
@@ -252,8 +251,31 @@ func (db *DB) UpdateDepositStatus(ctx context.Context, id string, status domain.
 		WHERE id = $1
 		RETURNING id, chain, tx_hash, log_index, from_address, to_address, asset,
 			amount_raw::text, block_number, block_hash, status, credited_at, created_at, updated_at`,
-		id, string(status), credited)
+		id, string(status))
 	return scanDeposit(row)
+}
+
+func (db *DB) ListUncredited(ctx context.Context, chain string, statuses []string) ([]domain.DepositRow, error) {
+	if len(statuses) == 0 {
+		return nil, nil
+	}
+	rows, err := db.Pool.Query(ctx, `SELECT id, chain, tx_hash, log_index, from_address, to_address, asset,
+		amount_raw::text, block_number, block_hash, status, credited_at, created_at, updated_at
+		FROM deposits
+		WHERE chain = $1 AND credited_at IS NULL AND status = ANY($2)
+		ORDER BY block_number ASC LIMIT 1000`, chain, statuses)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanDeposits(rows)
+}
+
+func (db *DB) MarkCredited(ctx context.Context, id string) error {
+	_, err := db.Pool.Exec(ctx, `UPDATE deposits
+		SET credited_at = now(), updated_at = now()
+		WHERE id = $1 AND credited_at IS NULL`, id)
+	return err
 }
 
 func (db *DB) GetCursor(ctx context.Context, chain string) (*domain.Cursor, error) {

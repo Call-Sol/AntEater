@@ -42,6 +42,10 @@ CREATE INDEX IF NOT EXISTS deposits_open_idx
   ON deposits (chain, status, block_number)
   WHERE status IN ('seen', 'confirmed');
 
+CREATE INDEX IF NOT EXISTS deposits_uncredited_idx
+  ON deposits (chain, block_number)
+  WHERE credited_at IS NULL AND status IN ('confirmed', 'finalized');
+
 CREATE TABLE IF NOT EXISTS chain_cursors (
   chain TEXT PRIMARY KEY,
   last_block BIGINT NOT NULL,

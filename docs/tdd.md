@@ -92,7 +92,7 @@ A deposit is a **confirmed credit to a watched address**. One row is stored per 
 | `block_number` | EVM block number or Solana slot |
 | `block_hash` | Canonical EVM block hash, or `slot:<n>` on Solana |
 | `status` | `seen` \| `confirmed` \| `finalized` \| `reorged` |
-| `credited_at` | Set once when the credit webhook policy fires |
+| `credited_at` | Set after `deposit.credited` returns 2xx. Null means the webhook is still due |
 
 Addresses: EVM stored lowercase; Solana base58 preserved (case-sensitive).
 
@@ -181,7 +181,7 @@ The confirmation worker polls every `POLL_INTERVAL_MS` and loads up to 1000 open
 | confirmed | finalized | — (already credited) | credit |
 | any | reorged | if `credited_at` set → `deposit.reorged` | same |
 
-Webhook POST timeout is 10s. Failures are logged; there is no retry queue.
+Webhook POST timeout is 10s. `credited_at` is written only after a 2xx response. A timeout or any other non-2xx leaves it null. Each confirmation poll sends `deposit.credited` again for those rows, including ones already `finalized`. An empty `CREDIT_WEBHOOK_URL` sets `credited_at` without a request. A crash after the HTTP success and before the timestamp update can deliver the same deposit id twice.
 
 ## 8. HTTP contract
 

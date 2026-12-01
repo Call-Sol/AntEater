@@ -113,7 +113,7 @@ Credit webhook payload (`CREDIT_WEBHOOK_URL`):
 }
 ```
 
-`type` is `deposit.credited` or `deposit.reorged`. Amounts are integer strings in the smallest unit (wei, lamports, token base units). `asset` is `native` or a contract / mint address.
+`type` is `deposit.credited` or `deposit.reorged`. Amounts are integer strings in the smallest unit (wei, lamports, token base units). `asset` is `native` or a contract / mint address. `deposit.credited` is retried on the next poll until the receiver returns 2xx. Treat `deposit.id` as idempotent.
 
 ## Default token whitelist
 

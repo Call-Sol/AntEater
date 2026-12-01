@@ -112,6 +112,11 @@ func Run(ctx context.Context, cfg *config.Config, db *store.DB, poll time.Durati
 }
 
 func confirmEVM(ctx context.Context, cfg *config.Config, db *store.DB, chain config.Chain) error {
+	err := confirmEVMChain(ctx, cfg, db, chain)
+	return finishCredits(ctx, cfg, db, chain.ID, err)
+}
+
+func confirmEVMChain(ctx context.Context, cfg *config.Config, db *store.DB, chain config.Chain) error {
 	client := evm.NewClient(chain.RPCURL)
 	head, err := client.BlockNumber(ctx)
 	if err != nil {
@@ -146,6 +151,11 @@ func confirmEVM(ctx context.Context, cfg *config.Config, db *store.DB, chain con
 }
 
 func confirmSolana(ctx context.Context, cfg *config.Config, db *store.DB, chain config.Chain) error {
+	err := confirmSolanaChain(ctx, cfg, db, chain)
+	return finishCredits(ctx, cfg, db, chain.ID, err)
+}
+
+func confirmSolanaChain(ctx context.Context, cfg *config.Config, db *store.DB, chain config.Chain) error {
 	if chain.RPCURL == "" {
 		return nil
 	}
@@ -214,16 +224,58 @@ func applyStatus(ctx context.Context, cfg *config.Config, db *store.DB, row doma
 	}
 	credit := ShouldCredit(row.Status, next, cfg.CreditOn)
 	wasCredited := row.CreditedAt != nil
-	updated, err := db.UpdateDepositStatus(ctx, row.ID, next, credit)
+	updated, err := db.UpdateDepositStatus(ctx, row.ID, next)
 	if err != nil || updated == nil {
 		return err
 	}
-	applog.Info("deposit.status", "id", row.ID, "chain", row.Chain, "from", row.Status, "to", next, "credited", credit)
-	if credit {
-		notify.Deposit(ctx, cfg.CreditWebhookURL, "deposit.credited", *updated)
-	}
+	applog.Info("deposit.status", "id", row.ID, "chain", row.Chain, "from", row.Status, "to", next, "credit_due", credit)
 	if next == domain.StatusReorged && wasCredited {
-		notify.Deposit(ctx, cfg.CreditWebhookURL, "deposit.reorged", *updated)
+		if err := notify.Deposit(ctx, cfg.CreditWebhookURL, "deposit.reorged", *updated); err != nil {
+			applog.Warn("notify.reorg", "id", row.ID, "error", err)
+		}
 	}
 	return nil
+}
+
+func creditStatuses(creditOn config.CreditOn) []string {
+	if creditOn == config.CreditOnFinalized {
+		return []string{string(domain.StatusFinalized)}
+	}
+	return []string{string(domain.StatusConfirmed), string(domain.StatusFinalized)}
+}
+
+func finishCredits(ctx context.Context, cfg *config.Config, db *store.DB, chain string, chainErr error) error {
+	if err := retryCredits(ctx, cfg, db, chain); err != nil {
+		applog.Error("notify.credit.list", "chain", chain, "error", err)
+		if chainErr == nil {
+			return err
+		}
+	}
+	return chainErr
+}
+
+func retryCredits(ctx context.Context, cfg *config.Config, db *store.DB, chain string) error {
+	rows, err := db.ListUncredited(ctx, chain, creditStatuses(cfg.CreditOn))
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := deliverCredit(ctx, cfg.CreditWebhookURL, row, db.MarkCredited); err != nil {
+			applog.Warn("notify.credit", "id", row.ID, "chain", chain, "error", err)
+			continue
+		}
+		applog.Info("deposit.credited", "id", row.ID, "chain", chain)
+	}
+	return nil
+}
+
+// deliverCredit posts deposit.credited and marks the row only after success.
+// An empty webhook URL marks the row without a request.
+func deliverCredit(ctx context.Context, webhookURL string, row domain.DepositRow, mark func(context.Context, string) error) error {
+	if webhookURL != "" {
+		if err := notify.Deposit(ctx, webhookURL, "deposit.credited", row); err != nil {
+			return err
+		}
+	}
+	return mark(ctx, row.ID)
 }

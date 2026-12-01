@@ -1,6 +1,9 @@
 package confirm
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"whale/internal/config"
@@ -74,6 +77,56 @@ func TestSolanaAmountGate(t *testing.T) {
 	wrongAsset := domain.Deposit{To: "wallet", Asset: "mint", AmountRaw: "10"}
 	if _, reorg := solanaAmountGate(row, &wrongAsset); !reorg {
 		t.Fatal("asset mismatch should reorg")
+	}
+}
+
+func TestCreditStatuses(t *testing.T) {
+	confirmed := creditStatuses(config.CreditOnConfirmed)
+	if len(confirmed) != 2 || confirmed[0] != "confirmed" || confirmed[1] != "finalized" {
+		t.Fatalf("%v", confirmed)
+	}
+	finalized := creditStatuses(config.CreditOnFinalized)
+	if len(finalized) != 1 || finalized[0] != "finalized" {
+		t.Fatalf("%v", finalized)
+	}
+}
+
+func TestDeliverCreditMarksOnlyAfterSuccess(t *testing.T) {
+	row := domain.DepositRow{ID: "dep1", Status: domain.StatusConfirmed}
+	var marked string
+	mark := func(context.Context, string) error {
+		marked = row.ID
+		return nil
+	}
+
+	fail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer fail.Close()
+	if err := deliverCredit(context.Background(), fail.URL, row, mark); err == nil {
+		t.Fatal("expected webhook error")
+	}
+	if marked != "" {
+		t.Fatal("credited_at must stay unset when the webhook fails")
+	}
+
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ok.Close()
+	if err := deliverCredit(context.Background(), ok.URL, row, mark); err != nil {
+		t.Fatal(err)
+	}
+	if marked != row.ID {
+		t.Fatalf("marked %q", marked)
+	}
+
+	marked = ""
+	if err := deliverCredit(context.Background(), "", row, mark); err != nil {
+		t.Fatal(err)
+	}
+	if marked != row.ID {
+		t.Fatal("empty webhook URL should still mark the row")
 	}
 }
 

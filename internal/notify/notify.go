@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"time"
-	"whale/internal/applog"
 
 	"whale/internal/domain"
 )
@@ -28,9 +29,9 @@ type Event struct {
 	} `json:"deposit"`
 }
 
-func Deposit(ctx context.Context, webhookURL, eventType string, row domain.DepositRow) {
+func Deposit(ctx context.Context, webhookURL, eventType string, row domain.DepositRow) error {
 	if webhookURL == "" {
-		return
+		return nil
 	}
 	var ev Event
 	ev.Type = eventType
@@ -47,21 +48,22 @@ func Deposit(ctx context.Context, webhookURL, eventType string, row domain.Depos
 	ev.Deposit.Status = string(row.Status)
 	body, err := json.Marshal(ev)
 	if err != nil {
-		return
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))
 	if err != nil {
-		return
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: 10 * time.Second}
 	res, err := client.Do(req)
 	if err != nil {
-		applog.Warn("notify.error", "id", row.ID, "error", err)
-		return
+		return err
 	}
-	res.Body.Close()
-	if res.StatusCode >= 300 {
-		applog.Warn("notify.failed", "id", row.ID, "status", res.StatusCode)
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return fmt.Errorf("webhook status %d", res.StatusCode)
 	}
+	return nil
 }
