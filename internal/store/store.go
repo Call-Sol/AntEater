@@ -129,7 +129,7 @@ func (db *DB) ListTokens(ctx context.Context, chain string) ([]domain.Token, err
 func (db *DB) UpsertToken(ctx context.Context, t domain.Token) (domain.Token, error) {
 	addr := t.Address
 	if addr != config.NativeAsset {
-		ch, err := chainFamily(t.Chain)
+		ch, err := config.FamilyOf(t.Chain)
 		if err == nil {
 			addr = config.NormalizeAddress(ch, addr)
 		}
@@ -350,17 +350,6 @@ func (db *DB) ListBackfillJobs(ctx context.Context, limit int) ([]domain.Backfil
 		out = append(out, j)
 	}
 	return out, rows.Err()
-}
-
-func chainFamily(id string) (config.Family, error) {
-	switch id {
-	case "ethereum", "base":
-		return config.FamilyEVM, nil
-	case "solana":
-		return config.FamilySolana, nil
-	default:
-		return "", fmt.Errorf("unknown chain")
-	}
 }
 
 type rowScanner interface {

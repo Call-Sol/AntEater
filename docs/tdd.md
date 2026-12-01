@@ -57,7 +57,9 @@ On startup (`cmd/whale`):
 7. Start the confirmation worker
 8. Reload the watched set every 15 seconds
 
-Adapters that have no RPC URL are not started. The HTTP API still runs so wallets and tokens can be managed.
+On SIGINT or SIGTERM the process stops accepting HTTP, waits for the follower, poller, confirmation, reload, and backfill goroutines to return, then closes Postgres.
+
+Adapters that have no RPC URL are not started. The HTTP API still runs so wallets and tokens can be managed. Invalid numeric environment variables abort startup. Solana confirmation uses `confirmationStatus` from RPC. `SOLANA_CONFIRMATIONS` is not read.
 
 ## 3. Package map
 
@@ -185,7 +187,9 @@ Webhook POST timeout is 10s. `credited_at` is written only after a 2xx response.
 
 ## 8. HTTP contract
 
-JSON request/response. Errors: `{ "error": "..." }` with 400 or 500.
+JSON request/response. Errors: `{ "error": "..." }` with 400, 401, or 500.
+
+Every route except `GET /health` and `POST /webhooks/helius` requires `Authorization` equal to `API_TOKEN` (`Bearer <token>` is accepted). An empty token rejects those routes. Helius uses `HELIUS_WEBHOOK_SECRET` instead.
 
 ### Wallets
 
@@ -251,7 +255,7 @@ Applied automatically from `internal/store/schema.sql`.
 - **Single process.** Two instances would double-follow heads and race on cursors.
 - **Watched set size.** Designed for tens to low hundreds of thousands of addresses: native matching is an in-memory set lookup; ERC-20 filters by token list, not by `to` topic OR (provider topic limits).
 - **RPC.** Public endpoints will rate-limit catch-up. Alchemy is recommended for Ethereum native backfill.
-- **Finality.** L2 sequencer confirm ≠ L1 withdrawable; operators pick `*_CONFIRMATIONS` and `CREDIT_ON` per risk.
+- **Finality.** L2 sequencer confirm ≠ L1 withdrawable; operators pick EVM `*_CONFIRMATIONS` and `CREDIT_ON` per risk. Solana promotion follows `confirmationStatus`.
 
 ## 11. Testing
 
@@ -261,9 +265,11 @@ go test ./...
 
 | Package | Coverage |
 | --- | --- |
-| `internal/evm` | ERC-20 vs ERC-721, native success/revert/zero, whitelist / watched filters, topic padding |
-| `internal/solana` | Native lamport credit, fee-payer adjustment, SPL whitelist, Helius vs poller log indexes |
+| `internal/evm` | ERC-20 vs ERC-721, native success/revert/zero, whitelist / watched filters, topic padding, reorg ancestor, Alchemy log matching |
+| `internal/solana` | Native lamport credit, fee-payer adjustment, SPL whitelist, signature page limit, Helius balance decode |
 | `internal/confirm` | Depth promotions, hash mismatch reorg, Solana signature status, `ShouldCredit` |
+| `internal/api` | Helius auth, API token, backfill queue retention |
+| `internal/config` | Invalid integers fail `Load`; chain family comes from one catalog |
 
 No Postgres or RPC in unit tests.
 

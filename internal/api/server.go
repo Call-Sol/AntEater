@@ -25,6 +25,7 @@ type Server struct {
 	watched *watched.State
 	queue   *backfillQueue
 	once    sync.Once
+	workers sync.WaitGroup
 }
 
 type backfillJob struct {
@@ -38,8 +39,17 @@ func New(cfg *config.Config, db *store.DB, state *watched.State) *Server {
 
 func (s *Server) StartWorkers(ctx context.Context) {
 	s.once.Do(func() {
-		go s.backfillLoop(ctx)
+		s.workers.Add(1)
+		go func() {
+			defer s.workers.Done()
+			s.backfillLoop(ctx)
+		}()
 	})
+}
+
+// Wait blocks until the backfill worker started by StartWorkers returns.
+func (s *Server) Wait() {
+	s.workers.Wait()
 }
 
 func (s *Server) Handler() http.Handler {
@@ -93,7 +103,17 @@ func (s *Server) Handler() http.Handler {
 		}
 		s.helius(w, r)
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requiresAPIToken(r.URL.Path) && !secretAuthorized(r.Header.Get("Authorization"), s.cfg.APIToken) {
+			writeErr(w, fmt.Errorf("unauthorized"), http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func requiresAPIToken(path string) bool {
+	return path != "/health" && path != "/webhooks/helius"
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -260,7 +280,7 @@ func (s *Server) listBackfills(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) helius(w http.ResponseWriter, r *http.Request) {
-	if !webhookAuthorized(r.Header.Get("Authorization"), s.cfg.HeliusWebhookSecret) {
+	if !secretAuthorized(r.Header.Get("Authorization"), s.cfg.HeliusWebhookSecret) {
 		writeErr(w, fmt.Errorf("unauthorized"), http.StatusUnauthorized)
 		return
 	}
@@ -293,7 +313,7 @@ func (s *Server) helius(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"inserted": n})
 }
 
-func webhookAuthorized(header, secret string) bool {
+func secretAuthorized(header, secret string) bool {
 	if secret == "" || header == "" {
 		return false
 	}

@@ -26,7 +26,7 @@ Technical design: [docs/tdd.md](docs/tdd.md).
 ```bash
 docker compose up -d
 cp .env.example .env
-# set ETHEREUM_RPC_URL and/or BASE_RPC_URL and/or SOLANA_RPC_URL
+# set API_TOKEN, and ETHEREUM_RPC_URL and/or BASE_RPC_URL and/or SOLANA_RPC_URL
 go test ./...
 go run ./cmd/whale
 ```
@@ -37,6 +37,7 @@ Add a wallet (this also starts a historical backfill):
 
 ```bash
 curl -sS -X POST http://localhost:3000/wallets \
+  -H 'authorization: Bearer change-me' \
   -H 'content-type: application/json' \
   -d '{"chain":"ethereum","address":"0xYourWallet","label":"hot"}'
 ```
@@ -44,7 +45,8 @@ curl -sS -X POST http://localhost:3000/wallets \
 List deposits:
 
 ```bash
-curl -sS 'http://localhost:3000/deposits?chain=ethereum&address=0xYourWallet&status=confirmed'
+curl -sS 'http://localhost:3000/deposits?chain=ethereum&address=0xYourWallet&status=confirmed' \
+  -H 'authorization: Bearer change-me'
 ```
 
 ## Configuration
@@ -55,6 +57,7 @@ Copy [.env.example](.env.example). Adapters start only for chains that have an R
 | --- | --- | --- |
 | `DATABASE_URL` | `postgres://whale:whale@localhost:5432/whale` | Postgres |
 | `PORT` | `3000` | HTTP API |
+| `API_TOKEN` | unset | Required `Authorization` for every route except `/health` and `/webhooks/helius`. Empty rejects those routes |
 | `CREDIT_ON` | `confirmed` | When to fire the credit webhook: `confirmed` or `finalized` |
 | `CREDIT_WEBHOOK_URL` | unset | Optional `POST` target for credit / reorg events |
 | `LOOKBACK_BLOCKS` | `2000` | EVM backfill window when a wallet is added |
@@ -67,14 +70,12 @@ Copy [.env.example](.env.example). Adapters start only for chains that have an R
 | `ETHEREUM_FINALIZED_CONFIRMATIONS` | `32` | Depth for `finalized` on Ethereum |
 | `BASE_CONFIRMATIONS` | `6` | Depth for `confirmed` on Base |
 | `BASE_FINALIZED_CONFIRMATIONS` | `20` | Depth for `finalized` on Base |
-| `SOLANA_CONFIRMATIONS` | `1` | Unused for Solana status (RPC `confirmationStatus` is used) |
-| `SOLANA_FINALIZED_CONFIRMATIONS` | `32` | Unused for Solana status (RPC `confirmationStatus` is used) |
 
 ## HTTP API
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/health` | Postgres ping |
+| `GET` | `/health` | Postgres ping. No API token |
 | `GET` | `/wallets?chain=` | List watched wallets |
 | `POST` | `/wallets` | Watch an address; enqueue backfill if new |
 | `DELETE` | `/wallets/{chain}/{address}` | Stop watching |

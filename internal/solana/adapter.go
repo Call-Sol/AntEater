@@ -56,10 +56,14 @@ func BackfillWallet(ctx context.Context, chain config.Chain, db *store.DB, state
 	if err != nil {
 		return err
 	}
-	_ = db.MarkBackfillJob(ctx, job.ID, "running", "")
+	if err := db.MarkBackfillJob(ctx, job.ID, "running", ""); err != nil {
+		return err
+	}
 	client := NewClient(chain.RPCURL)
 	if err := syncWallet(ctx, chain, db, state, client, address, nil, lookback); err != nil {
-		_ = db.MarkBackfillJob(ctx, job.ID, "failed", err.Error())
+		if markErr := db.MarkBackfillJob(ctx, job.ID, "failed", err.Error()); markErr != nil {
+			return fmt.Errorf("%v; update backfill job: %w", err, markErr)
+		}
 		return err
 	}
 	return db.MarkBackfillJob(ctx, job.ID, "done", "")
@@ -80,11 +84,17 @@ func syncWallet(ctx context.Context, chain config.Chain, db *store.DB, state *wa
 	watchedSet := state.WalletsOn(chain.ID)
 	mints := state.SPLMints(chain.ID)
 	var processed string
+	saveCursor := func() error {
+		if processed == "" {
+			return nil
+		}
+		return db.SetWalletCursor(ctx, chain.ID, address, processed)
+	}
 	for i := len(sigs) - 1; i >= 0; i-- {
 		view, err := client.parsedTx(ctx, sigs[i].Signature)
 		if err != nil {
-			if processed != "" {
-				_ = db.SetWalletCursor(ctx, chain.ID, address, processed)
+			if cerr := saveCursor(); cerr != nil {
+				return fmt.Errorf("%v; cursor: %w", err, cerr)
 			}
 			return err
 		}
@@ -92,8 +102,8 @@ func syncWallet(ctx context.Context, chain config.Chain, db *store.DB, state *wa
 			deposits := DepositsFromTx(chain.ID, *view, watchedSet, mints)
 			if len(deposits) > 0 {
 				if _, err := db.Ingest(ctx, deposits); err != nil {
-					if processed != "" {
-						_ = db.SetWalletCursor(ctx, chain.ID, address, processed)
+					if cerr := saveCursor(); cerr != nil {
+						return fmt.Errorf("%v; cursor: %w", err, cerr)
 					}
 					return err
 				}
@@ -104,8 +114,11 @@ func syncWallet(ctx context.Context, chain config.Chain, db *store.DB, state *wa
 	if processed == "" {
 		return nil
 	}
-	current, _ := db.GetWallet(ctx, chain.ID, address)
-	if err := db.SetWalletCursor(ctx, chain.ID, address, processed); err != nil {
+	if err := saveCursor(); err != nil {
+		return err
+	}
+	current, err := db.GetWallet(ctx, chain.ID, address)
+	if err != nil {
 		return err
 	}
 	if current == nil || current.BackfillCursor == nil || *current.BackfillCursor != processed {
@@ -174,7 +187,6 @@ type parsedTxJSON struct {
 }
 
 type tokenBalJSON struct {
-	AccountIndex  int    `json:"accountIndex"`
 	Mint          string `json:"mint"`
 	Owner         string `json:"owner"`
 	UITokenAmount struct {
@@ -214,13 +226,13 @@ func (c *Client) parsedTx(ctx context.Context, signature string) (*TxView, error
 		if b.Owner == "" {
 			continue
 		}
-		view.PreTokenBalances = append(view.PreTokenBalances, TokenBalance{AccountIndex: b.AccountIndex, Mint: b.Mint, Owner: b.Owner, Amount: b.UITokenAmount.Amount})
+		view.PreTokenBalances = append(view.PreTokenBalances, TokenBalance{Mint: b.Mint, Owner: b.Owner, Amount: b.UITokenAmount.Amount})
 	}
 	for _, b := range raw.Meta.PostTokenBalances {
 		if b.Owner == "" {
 			continue
 		}
-		view.PostTokenBalances = append(view.PostTokenBalances, TokenBalance{AccountIndex: b.AccountIndex, Mint: b.Mint, Owner: b.Owner, Amount: b.UITokenAmount.Amount})
+		view.PostTokenBalances = append(view.PostTokenBalances, TokenBalance{Mint: b.Mint, Owner: b.Owner, Amount: b.UITokenAmount.Amount})
 	}
 	return view, nil
 }

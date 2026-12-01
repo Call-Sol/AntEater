@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -67,19 +68,27 @@ func main() {
 	if len(enabled) == 0 {
 		applog.Warn("no.rpc.configured", "hint", "Set ETHEREUM_RPC_URL, BASE_RPC_URL, and/or SOLANA_RPC_URL. HTTP API is still up.")
 	}
+	var wg sync.WaitGroup
+	track := func(fn func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn()
+		}()
+	}
 	for _, chain := range enabled {
 		ch := chain
 		switch ch.Family {
 		case config.FamilyEVM:
 			applog.Info("evm.follower.start", "chain", ch.ID)
-			go evm.RunFollower(ctx, ch, db, state, poll)
+			track(func() { evm.RunFollower(ctx, ch, db, state, poll) })
 		case config.FamilySolana:
 			applog.Info("solana.adapter.start", "chain", ch.ID)
-			go solana.RunAdapter(ctx, ch, db, state, cfg.LookbackSignatures, cfg.PollIntervalMs)
+			track(func() { solana.RunAdapter(ctx, ch, db, state, cfg.LookbackSignatures, cfg.PollIntervalMs) })
 		}
 	}
-	go confirm.Run(ctx, cfg, db, poll)
-	go func() {
+	track(func() { confirm.Run(ctx, cfg, db, poll) })
+	track(func() {
 		t := time.NewTicker(15 * time.Second)
 		defer t.Stop()
 		for {
@@ -87,10 +96,12 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				_ = state.Reload(ctx)
+				if err := state.Reload(ctx); err != nil && ctx.Err() == nil {
+					applog.Error("watched.reload", "error", err)
+				}
 			}
 		}
-	}()
+	})
 
 	ids := make([]string, 0, len(enabled))
 	for _, c := range enabled {
@@ -103,4 +114,6 @@ func main() {
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdown)
+	srv.Wait()
+	wg.Wait()
 }

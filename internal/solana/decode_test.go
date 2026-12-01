@@ -54,10 +54,10 @@ func TestSPLCredit(t *testing.T) {
 		PostBalances: []uint64{1, 1},
 		Fee:          5000,
 		PreTokenBalances: []TokenBalance{
-			{AccountIndex: 1, Mint: usdc, Owner: watchedWallet, Amount: "0"},
+			{Mint: usdc, Owner: watchedWallet, Amount: "0"},
 		},
 		PostTokenBalances: []TokenBalance{
-			{AccountIndex: 1, Mint: usdc, Owner: watchedWallet, Amount: "2500000"},
+			{Mint: usdc, Owner: watchedWallet, Amount: "2500000"},
 		},
 	}
 	ds := DepositsFromTx("solana", tx, map[string]struct{}{watchedWallet: {}}, map[string]struct{}{usdc: {}})
@@ -78,7 +78,7 @@ func TestIgnoresSpamMint(t *testing.T) {
 		PostBalances: []uint64{1, 1},
 		Fee:          5000,
 		PostTokenBalances: []TokenBalance{
-			{AccountIndex: 1, Mint: "SpamMint11111111111111111111111111111111", Owner: watchedWallet, Amount: "1"},
+			{Mint: "SpamMint11111111111111111111111111111111", Owner: watchedWallet, Amount: "1"},
 		},
 	}
 	ds := DepositsFromTx("solana", tx, map[string]struct{}{watchedWallet: {}}, map[string]struct{}{usdc: {}})
@@ -96,7 +96,7 @@ func TestCreditForMatchesPoller(t *testing.T) {
 		PostBalances: []uint64{999_995_000, 1_000_000_000},
 		Fee:          5000,
 		PostTokenBalances: []TokenBalance{
-			{AccountIndex: 1, Mint: usdc, Owner: watchedWallet, Amount: "9"},
+			{Mint: usdc, Owner: watchedWallet, Amount: "9"},
 		},
 	}
 	native := CreditFor("solana", tx, watchedWallet, "native")

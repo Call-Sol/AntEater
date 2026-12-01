@@ -30,7 +30,9 @@ func BackfillWallet(ctx context.Context, chain config.Chain, db *store.DB, state
 	if err != nil {
 		return err
 	}
-	_ = db.MarkBackfillJob(ctx, job.ID, "running", "")
+	if err := db.MarkBackfillJob(ctx, job.ID, "running", ""); err != nil {
+		return err
+	}
 	applog.Info("evm.backfill.start", "chain", chain.ID, "address", address, "from", from, "to", head)
 
 	if IsAlchemyURL(chain.RPCURL) {
@@ -39,11 +41,15 @@ func BackfillWallet(ctx context.Context, chain config.Chain, db *store.DB, state
 		err = backfillLogsAndBlocks(ctx, chain, db, state, client, address, from, head)
 	}
 	if err != nil {
-		_ = db.MarkBackfillJob(ctx, job.ID, "failed", err.Error())
 		applog.Error("evm.backfill.failed", "chain", chain.ID, "address", address, "error", err)
+		if markErr := db.MarkBackfillJob(ctx, job.ID, "failed", err.Error()); markErr != nil {
+			return fmt.Errorf("%v; update backfill job: %w", err, markErr)
+		}
 		return err
 	}
-	_ = db.MarkBackfillJob(ctx, job.ID, "done", "")
+	if err := db.MarkBackfillJob(ctx, job.ID, "done", ""); err != nil {
+		return err
+	}
 	applog.Info("evm.backfill.done", "chain", chain.ID, "address", address)
 	return nil
 }

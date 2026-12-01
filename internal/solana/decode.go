@@ -10,10 +10,9 @@ import (
 )
 
 type TokenBalance struct {
-	AccountIndex int
-	Mint         string
-	Owner        string
-	Amount       string
+	Mint   string
+	Owner  string
+	Amount string
 }
 
 type TxView struct {
@@ -134,9 +133,9 @@ func splCredits(chain string, tx TxView, watched, mints map[string]struct{}) []d
 		}
 		preAmt := big.NewInt(0)
 		if p, ok := pre[key]; ok {
-			preAmt = p.amount
+			preAmt = p
 		}
-		delta := new(big.Int).Sub(postAmt.amount, preAmt)
+		delta := new(big.Int).Sub(postAmt, preAmt)
 		if delta.Sign() <= 0 {
 			continue
 		}
@@ -155,13 +154,8 @@ func splCredits(chain string, tx TxView, watched, mints map[string]struct{}) []d
 	return out
 }
 
-type summed struct {
-	amount       *big.Int
-	accountIndex int
-}
-
-func sumTokenBalances(balances []TokenBalance) map[string]summed {
-	out := map[string]summed{}
+func sumTokenBalances(balances []TokenBalance) map[string]*big.Int {
+	out := map[string]*big.Int{}
 	for _, b := range balances {
 		key := b.Owner + "|" + b.Mint
 		n := new(big.Int)
@@ -169,15 +163,9 @@ func sumTokenBalances(balances []TokenBalance) map[string]summed {
 			n = big.NewInt(0)
 		}
 		if prev, ok := out[key]; ok {
-			n.Add(n, prev.amount)
-			idx := prev.accountIndex
-			if b.AccountIndex < idx {
-				idx = b.AccountIndex
-			}
-			out[key] = summed{amount: n, accountIndex: idx}
-		} else {
-			out[key] = summed{amount: n, accountIndex: b.AccountIndex}
+			n.Add(n, prev)
 		}
+		out[key] = n
 	}
 	return out
 }

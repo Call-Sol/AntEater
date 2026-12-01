@@ -54,16 +54,16 @@ func TestHeliusWebhookDoesNotTrustPayload(t *testing.T) {
 }
 
 func TestWebhookAuthorized(t *testing.T) {
-	if webhookAuthorized("", "secret") || webhookAuthorized("secret", "") {
+	if secretAuthorized("", "secret") || secretAuthorized("secret", "") {
 		t.Fatal("empty values must fail")
 	}
-	if !webhookAuthorized("secret", "secret") {
+	if !secretAuthorized("secret", "secret") {
 		t.Fatal("exact header")
 	}
-	if !webhookAuthorized("Bearer secret", "secret") {
+	if !secretAuthorized("Bearer secret", "secret") {
 		t.Fatal("bearer header")
 	}
-	if webhookAuthorized("Bearer secret", "other") {
+	if secretAuthorized("Bearer secret", "other") {
 		t.Fatal("wrong secret")
 	}
 }
