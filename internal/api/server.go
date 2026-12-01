@@ -23,7 +23,7 @@ type Server struct {
 	cfg     *config.Config
 	db      *store.DB
 	watched *watched.State
-	jobs    chan backfillJob
+	queue   *backfillQueue
 	once    sync.Once
 }
 
@@ -33,8 +33,7 @@ type backfillJob struct {
 }
 
 func New(cfg *config.Config, db *store.DB, state *watched.State) *Server {
-	s := &Server{cfg: cfg, db: db, watched: state, jobs: make(chan backfillJob, 64)}
-	return s
+	return &Server{cfg: cfg, db: db, watched: state, queue: newBackfillQueue()}
 }
 
 func (s *Server) StartWorkers(ctx context.Context) {
@@ -309,22 +308,21 @@ func webhookAuthorized(header, secret string) bool {
 }
 
 func (s *Server) enqueue(chain, address string) {
-	select {
-	case s.jobs <- backfillJob{chain: chain, address: address}:
-	default:
-		applog.Warn("backfill.queue.full", "chain", chain, "address", address)
-	}
+	s.queue.push(backfillJob{chain: chain, address: address})
 }
 
 func (s *Server) backfillLoop(ctx context.Context) {
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case job := <-s.jobs:
+		if job, ok := s.queue.pop(); ok {
 			if err := s.runBackfill(ctx, job.chain, job.address); err != nil {
 				applog.Error("backfill.queue.error", "chain", job.chain, "address", job.address, "error", err)
 			}
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.queue.wake:
 		}
 	}
 }

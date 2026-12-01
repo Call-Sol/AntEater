@@ -1,6 +1,7 @@
 package evm
 
 import (
+	"fmt"
 	"math/big"
 	"strings"
 
@@ -35,10 +36,12 @@ type DecodedTransfer struct {
 	LogIndex int
 }
 
-func PadAddressTopic(address string) string {
-	hex := strings.TrimPrefix(address, "0x")
-	hex = strings.ToLower(hex)
-	return "0x" + strings.Repeat("0", 64-len(hex)) + hex
+func PadAddressTopic(address string) (string, error) {
+	hex := strings.TrimPrefix(strings.ToLower(address), "0x")
+	if len(hex) > 64 {
+		return "", fmt.Errorf("address %q does not fit in a 32-byte topic", address)
+	}
+	return "0x" + strings.Repeat("0", 64-len(hex)) + hex, nil
 }
 
 func TopicToAddress(topic string) string {

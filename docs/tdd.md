@@ -131,9 +131,9 @@ Internal ETH (contract `CALL` value with no top-level `tx.to`) is out of scope.
 Lookback: `LOOKBACK_BLOCKS` (default 2000).
 
 - **Alchemy RPC host**: `alchemy_getAssetTransfers` with `category: ["external","erc20"]`, then receipts. Each ERC-20 transfer is matched to its own log by token, from, to, and amount, including log index 0. A transfer with no matching log fails the backfill.
-- **Other RPC**: `eth_getLogs` over the full lookback (chunked 2000 blocks) for ERC-20; native scan limited to the last **80** blocks
+- **Other RPC**: `eth_getLogs` over the full lookback (chunked 2000 blocks) for ERC-20; native scan limited to the last **80** blocks. The recipient is padded to a 32-byte topic. An address longer than 32 bytes fails the backfill instead of padding.
 
-Jobs are recorded in `backfill_jobs` (`pending` → `running` → `done` \| `failed`). The in-process queue is size 64; overflow is logged and the job is dropped.
+Jobs are recorded in `backfill_jobs` (`pending` → `running` → `done` \| `failed`). The in-process queue keeps every new wallet and the worker runs them one at a time.
 
 ## 6. Solana pipeline
 

@@ -56,13 +56,21 @@ func backfillLogsAndBlocks(ctx context.Context, chain config.Chain, db *store.DB
 		whitelist[t] = struct{}{}
 	}
 
+	var toTopic string
+	if len(tokens) > 0 {
+		var err error
+		toTopic, err = PadAddressTopic(address)
+		if err != nil {
+			return err
+		}
+	}
 	for start := from; start <= to; {
 		end := start + logRange - 1
 		if end > to {
 			end = to
 		}
 		if len(tokens) > 0 {
-			logs, err := client.GetLogs(ctx, tokens, []any{TransferTopic, nil, PadAddressTopic(address)}, start, end)
+			logs, err := client.GetLogs(ctx, tokens, []any{TransferTopic, nil, toTopic}, start, end)
 			if err != nil {
 				return err
 			}

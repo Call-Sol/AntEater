@@ -2,6 +2,7 @@ package evm
 
 import (
 	"math/big"
+	"strings"
 	"testing"
 )
 
@@ -97,10 +98,16 @@ func TestERC20DepositFilter(t *testing.T) {
 }
 
 func TestPadAddressTopic(t *testing.T) {
-	got := PadAddressTopic("0x2222222222222222222222222222222222222222")
+	got, err := PadAddressTopic("0x2222222222222222222222222222222222222222")
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := "0x0000000000000000000000002222222222222222222222222222222222222222"
 	if got != want {
 		t.Fatalf("%s != %s", got, want)
+	}
+	if _, err := PadAddressTopic("0x" + strings.Repeat("ab", 33)); err == nil {
+		t.Fatal("oversized address should return an error")
 	}
 }
 
